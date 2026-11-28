@@ -7,7 +7,8 @@
     "pages/event-detail/index",
     "pages/registration/index",
     "pages/matches/index",
-    "pages/participant-manage/index"
+    "pages/participant-manage/index",
+    "pages/team-relay/index"
   ],
   "window": {
     "navigationBarTitleText": "转转接龙",

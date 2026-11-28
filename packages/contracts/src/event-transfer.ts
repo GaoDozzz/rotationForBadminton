@@ -1,4 +1,5 @@
-/** 分享文本 v1：仅包含比赛数据，不含用户账号、数据库 ID、访问凭据或原报名链接。 */
+import { validateFixedPairs, validatePairLineup } from './fixed-partners';
+/** 业务模型保持稳定；传输采用 v2 紧凑 JSON，并兼容旧 v1 文字。 */
 export interface EventTransfer {
   version: 1;
   title: string;
@@ -9,6 +10,7 @@ export interface EventTransfer {
   rounds: number;
   scoreTo: 11 | 15 | 21 | 31;
   capacity?: number;
+  fixedPairs?: string[][];
   participants: Array<{ participantNumber: string; nickname: string; gender: 'MALE' | 'FEMALE'; level?: string; status: 'ACTIVE' | 'REGISTERED' | 'WAITLISTED' | 'WITHDRAWN' }>;
   matches: Array<{ roundNumber: number; courtNumber: number; teamA: string[]; teamB: string[]; teamAScore: number; teamBScore: number; status: 'SCHEDULED' | 'IN_PROGRESS' | 'SCORE_PENDING' | 'COMPLETED' | 'WALKOVER' | 'CANCELLED' }>;
 }
@@ -19,6 +21,51 @@ const players = { ACTIVE: '参赛', REGISTERED: '已报名', WAITLISTED: '等位
 const matches = { SCHEDULED: '未开始', IN_PROGRESS: '比赛中', SCORE_PENDING: '待确认', COMPLETED: '已结束', WALKOVER: '弃权结束', CANCELLED: '已取消' } as const;
 const HEADER = '转转接龙 · 完整对阵 v1';
 const END = '—— 完整对阵结束 ——';
+/**
+ * v2 使用短键、枚举索引、位置元组和人员表索引，省去每行重复的中文标签/昵称/编号。
+ * JSON 自带字符串转义和截断检测，不用 Base64（会增加约三分之一体积）。
+ * p=[编号,昵称,性别,水平?,状态?]，m=[轮次,场地,A队索引,B队索引,A分?,B分?,状态?]。
+ * 省略的尾项仅代表明确的默认值：参赛、未开始、0:0；不允许缺失人员表或场次表。
+ */
+export function formatEventTransfer(data: EventTransfer): string {
+  validateEventTransfer(data);
+  const ids = new Map(data.participants.map((p, index) => [p.participantNumber, index]));
+  return JSON.stringify({ v: 2, n: data.title, d: data.description || undefined,
+    f: Object.keys(formats).indexOf(data.matchFormat), s: Object.keys(events).indexOf(data.status),
+    c: data.courtCount, r: data.rounds, t: data.scoreTo, l: data.capacity ?? data.participants.length,
+    p: data.participants.map((p) => [p.participantNumber, p.nickname, p.gender === 'MALE' ? 0 : 1,
+      ...((p.level || p.status !== 'ACTIVE') ? [p.level ?? '', Object.keys(players).indexOf(p.status)] : [])]),
+    m: data.matches.map((m) => [m.roundNumber, m.courtNumber, m.teamA.map((id) => ids.get(id)), m.teamB.map((id) => ids.get(id)),
+      ...(m.status !== 'SCHEDULED' ? [m.teamAScore, m.teamBScore, Object.keys(matches).indexOf(m.status)] : [])]),
+    x: data.fixedPairs?.length ? data.fixedPairs.map((pair) => pair.map((id) => ids.get(id))) : undefined,
+  });
+}
+function parseCompactTransfer(text: string): EventTransfer {
+  try {
+    const obj = JSON.parse(text);
+    if (!obj || obj.v !== 2 || !Array.isArray(obj.p) || !Array.isArray(obj.m) || obj.p.length > 64 || obj.m.length > 320) throw new Error();
+    const enumKey = (map: object, index: unknown): any => {
+      if (!Number.isInteger(index) || Number(index) < 0 || Number(index) >= Object.keys(map).length) throw new Error();
+      return Object.keys(map)[Number(index)]!;
+    };
+    const roster: EventTransfer['participants'] = obj.p.map((p: unknown[]) => {
+      if (!Array.isArray(p) || ![3, 5].includes(p.length) || ![0, 1].includes(p[2] as number)) throw new Error();
+      return { participantNumber: p[0], nickname: p[1], gender: p[2] === 0 ? 'MALE' : 'FEMALE', level: p[3] || undefined, status: p.length === 3 ? 'ACTIVE' : enumKey(players, p[4]) };
+    });
+    const side = (indices: unknown): string[] => {
+      if (!Array.isArray(indices) || indices.some((index) => !Number.isInteger(index) || index < 0 || index >= roster.length)) throw new Error();
+      return indices.map((index) => roster[index]!.participantNumber);
+    };
+    const data: EventTransfer = { version: 1, title: obj.n, description: obj.d || undefined, matchFormat: enumKey(formats, obj.f), status: enumKey(events, obj.s),
+      courtCount: obj.c, rounds: obj.r, scoreTo: obj.t, capacity: obj.l, participants: roster,
+      matches: obj.m.map((m: unknown[]) => {
+        if (!Array.isArray(m) || ![4, 7].includes(m.length)) throw new Error();
+        return { roundNumber: m[0], courtNumber: m[1], teamA: side(m[2]), teamB: side(m[3]), teamAScore: m.length === 4 ? 0 : m[4], teamBScore: m.length === 4 ? 0 : m[5], status: m.length === 4 ? 'SCHEDULED' : enumKey(matches, m[6]) };
+      }), ...(obj.x === undefined ? {} : { fixedPairs: Array.isArray(obj.x) ? obj.x.map(side) : (() => { throw new Error(); })() }),
+    };
+    validateEventTransfer(data); return data;
+  } catch (error) { throw new Error('导入数据无效或不完整：' + (error instanceof Error ? error.message : 'JSON格式错误')); }
+}
 function keyOf<T extends string>(map: Record<T, string>, label: string): T {
   const key = (Object.keys(map) as T[]).find((item) => map[item] === label);
   if (!key) throw new Error('不支持的标记：' + label);
@@ -26,7 +73,7 @@ function keyOf<T extends string>(map: Record<T, string>, label: string): T {
 }
 
 /** 每个名称使用 JSON 字符串转义，允许昵称含分隔符、引号或换行，不依赖视觉空格对齐。 */
-export function formatEventTransfer(data: EventTransfer): string {
+export function formatLegacyEventTransfer(data: EventTransfer): string {
   validateEventTransfer(data);
   const lines = [HEADER, '名称：' + JSON.stringify(data.title), '形式：' + formats[data.matchFormat],
     '设置：' + [data.courtCount, data.rounds, data.scoreTo, data.capacity ?? data.participants.length].join(' | ') + '（场地 | 轮数 | 分制 | 人数上限）',
@@ -45,6 +92,7 @@ export function formatEventTransfer(data: EventTransfer): string {
 /** 文本先完整解析和校验，再允许持久化。缺少结束标记的截断分享必须拒绝，不能静默补排。 */
 export function parseEventTransfer(text: string): EventTransfer {
   if (text.length > 180000) throw new Error('对阵文字过长');
+  if (text.trim().startsWith('{')) return parseCompactTransfer(text);
   const lines = text.replace(/\r\n?/g, '\n').split('\n').map((line) => line.trim()).filter(Boolean);
   if (lines[0] !== HEADER || lines[lines.length - 1] !== END) throw new Error('请粘贴新版“复制完整对阵（可导入）”生成的全部文字；旧版或截断文字无法还原');
   const settings = (lines[3] ?? '').match(/^设置：(\d+) \| (\d+) \| (\d+) \| (\d+)（场地 \| 轮数 \| 分制 \| 人数上限）$/);
@@ -105,6 +153,7 @@ export function validateEventTransfer(data: EventTransfer): void {
     if (!['MALE', 'FEMALE'].includes(p.gender) || !Object.prototype.hasOwnProperty.call(players, p.status) || (p.level !== undefined && (typeof p.level !== 'string' || p.level.length > 30))) fail('选手性别、水平或状态无效');
     roster.set(p.participantNumber, p); names.add(p.nickname.trim().toLowerCase());
   }
+  validateFixedPairs(data.matchFormat, data.participants, data.fixedPairs ?? []);
   const slots = new Set<string>(); const roundPlayers = new Set<string>(); const teamSize = data.matchFormat === 'SINGLES' ? 1 : 2;
   for (const m of data.matches) {
     if (!integer(m.roundNumber, 1, data.rounds) || !integer(m.courtNumber, 1, data.courtCount) || slots.has(m.roundNumber + ':' + m.courtNumber)) fail('轮次或场地无效、重复');
@@ -113,7 +162,8 @@ export function validateEventTransfer(data: EventTransfer): void {
     const ids = [...m.teamA, ...m.teamB];
     if (new Set(ids).size !== ids.length || ids.some((id) => !roster.has(id))) fail('对阵包含重复或未在名单中的人员');
     if (m.status !== 'CANCELLED') for (const id of ids) { const key = m.roundNumber + ':' + id; if (roundPlayers.has(key)) fail('同一轮中同一人员不能出现在多个场地'); roundPlayers.add(key); }
-    if (data.matchFormat === 'MIXED_DOUBLES' && [m.teamA, m.teamB].some((team) => new Set(team.map((id) => roster.get(id)!.gender)).size !== 2)) fail('混双每队必须一男一女');
+    // 仅未开始场次受当前固定配置约束；进行中/已结束场次可能来自修改搭子前，必须保留历史。
+    if (m.status === 'SCHEDULED') validatePairLineup(data.matchFormat, data.participants, data.fixedPairs ?? [], m.teamA, m.teamB);
     const cap = 31;
     if (!integer(m.teamAScore, 0, cap) || !integer(m.teamBScore, 0, cap)) fail('比分超出分制范围');
     if (m.status === 'SCHEDULED' && (m.teamAScore !== 0 || m.teamBScore !== 0)) fail('未开始对阵必须为 0:0');

@@ -7,7 +7,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { EventStatus, MatchSide, MatchStatus, ParticipantStatus, Prisma } from '../../generated/prisma/client';
 import type { CreateEventDto, JoinEventDto, UpdateMatchPlayersDto, UpdateMatchScoreDto } from './event.dto';
 import { IdentityService } from './identity.service';
-import { parseEventTransfer } from '@zzjl/contracts';
+import { parseEventTransfer, validateFixedPairs, validatePairLineup, pairCourtCapacity } from '@zzjl/contracts';
 
 type MatchFilter = 'ALL' | 'PENDING' | 'LIVE' | 'FINISHED';
 
@@ -45,7 +45,7 @@ export class EventsService {
         organizerId: organizer.id, title, description: data.description, shareCode: await this.uniqueShareCode(tx),
         matchFormat: data.matchFormat, registrationMode: RegistrationMode.OrganizerManaged, status: data.status,
         capacity: data.capacity ?? data.participants.length, courtCount: data.courtCount, scoreTo: data.scoreTo, rounds: data.rounds,
-        startedAt: data.matches.length ? now : null, finishedAt: data.status === 'FINISHED' ? now : null,
+        startedAt: data.matches.length ? now : null, finishedAt: data.status === 'FINISHED' ? now : null, fixedPairs: data.fixedPairs ?? [],
       } });
       const ids = new Map<string, string>();
       for (const p of data.participants) {
@@ -84,7 +84,7 @@ export class EventsService {
           shareCode: await this.uniqueShareCode(tx), matchFormat: dto.matchFormat, registrationMode: dto.registrationMode,
           status: directStart ? EventStatus.IN_PROGRESS : EventStatus.REGISTRATION_OPEN,
           capacity: directStart ? participants.length : dto.capacity, courtCount: dto.courtCount,
-          scoreTo: dto.scoreTo, rounds: dto.rounds, startedAt: directStart ? new Date() : undefined,
+          scoreTo: dto.scoreTo, rounds: dto.rounds, fixedPairs: dto.fixedPairs ?? [], startedAt: directStart ? new Date() : undefined,
         } });
         if (participants.length) await tx.participant.createMany({ data: participants.map((entry) => ({
           eventId: event.id, participantNumber: entry.participantNumber, nickname: entry.nickname,
@@ -216,7 +216,11 @@ export class EventsService {
       if (new Set(allIds).size !== allIds.length) throw new BadRequestException('同一场比赛不能重复选择参赛者');
       const selectedParticipants = await tx.participant.findMany({ where: { eventId, id: { in: allIds }, status: ParticipantStatus.ACTIVE } });
       if (selectedParticipants.length !== allIds.length) throw new BadRequestException('只能选择该球局当前有效的参赛者');
-      if (event.matchFormat === MatchFormat.MixedDoubles) {
+      const pairs = (event.fixedPairs ?? []) as string[][];
+      const numbers = new Map(selectedParticipants.map((p) => [p.id, p.participantNumber]));
+      try { validatePairLineup(event.matchFormat, selectedParticipants, pairs, dto.teamAPlayerIds.map((id) => numbers.get(id)!), dto.teamBPlayerIds.map((id) => numbers.get(id)!)); }
+      catch (error) { throw new BadRequestException(error instanceof Error ? error.message : '固定搭子配置无效'); }
+      if (event.matchFormat === MatchFormat.MixedDoubles && !pairs.length) {
         const genders = new Map(selectedParticipants.map((participant) => [participant.id, participant.gender]));
         for (const team of [dto.teamAPlayerIds, dto.teamBPlayerIds]) {
           if (new Set(team.map((id) => genders.get(id))).size !== 2) throw new BadRequestException('混双每队必须由一名男选手和一名女选手组成');
@@ -259,22 +263,24 @@ export class EventsService {
 
   async previewWithdraw(eventId: string, participantId: string, openid: string) {
     const organizer = await this.identity.ensureUser(openid);
-    await this.assertOrganizer(this.prisma, eventId, organizer.id);
+    const event = await this.assertOrganizer(this.prisma, eventId, organizer.id);
     const participant = await this.prisma.participant.findFirst({ where: { id: participantId, eventId } });
     if (!participant || participant.status === ParticipantStatus.WITHDRAWN) throw new NotFoundException('参赛者不存在或已经退出');
     const affected = await this.prisma.match.findMany({ where: { eventId, status: MatchStatus.SCHEDULED, players: { some: { participantId } } }, select: { id: true, roundNumber: true, courtNumber: true } });
-    return { participant, affectedMatches: affected, message: `退出后将重新生成剩余轮次，原定总轮数不变；已结束和比赛中的场次保持不变。当前受影响 ${affected.length} 场。` };
+    const paired = ((event.fixedPairs ?? []) as string[][]).some((pair) => pair.includes(participant.participantNumber));
+    return { participant, affectedMatches: affected, message: `退出后将重新生成剩余轮次，原定总轮数不变；已结束和比赛中的场次保持不变。当前受影响 ${affected.length} 场。${paired ? '同时解除该组固定搭子，另一人继续参赛并恢复自由搭档。' : ''}` };
   }
 
   async confirmWithdraw(eventId: string, participantId: string, openid: string) {
     const organizer = await this.identity.ensureUser(openid);
-    return this.redis.withLock(`withdraw:${eventId}`, () => this.prisma.$transaction(async (tx) => {
+    return this.redis.withLock(`schedule:${eventId}`, () => this.prisma.$transaction(async (tx) => {
       const event = await this.assertOrganizer(tx, eventId, organizer.id);
       const participant = await tx.participant.findFirst({ where: { id: participantId, eventId } });
       if (!participant || participant.status === ParticipantStatus.WITHDRAWN) throw new NotFoundException('参赛者不存在或已经退出');
       await tx.participant.update({ where: { id: participantId }, data: { status: ParticipantStatus.WITHDRAWN, withdrawnAt: new Date() } });
       await tx.match.updateMany({ where: { eventId, status: MatchStatus.SCHEDULED }, data: { status: MatchStatus.CANCELLED } });
-      await tx.event.update({ where: { id: eventId }, data: { scheduleVersion: { increment: 1 } } });
+      const fixedPairs = ((event.fixedPairs ?? []) as string[][]).filter((pair) => !pair.includes(participant.participantNumber));
+      await tx.event.update({ where: { id: eventId }, data: { scheduleVersion: { increment: 1 }, fixedPairs } });
       await this.generateSchedule(tx, eventId, true);
       await this.audit(tx, eventId, organizer.id, 'PARTICIPANT_WITHDRAWN', 'participant', participantId, participant, null);
       return tx.event.findUniqueOrThrow({ where: { id: eventId } });
@@ -302,17 +308,42 @@ export class EventsService {
     }));
   }
 
+  /** 组织者确认预览后调用：关系更新、取消待赛场次、重排和审计全部在一个事务内。 */
+  async updateFixedPairs(eventId: string, openid: string, fixedPairs: string[][]) {
+    const organizer = await this.identity.ensureUser(openid);
+    return this.redis.withLock(`schedule:${eventId}`, () => this.prisma.$transaction(async (tx) => {
+      const event = await this.assertOrganizer(tx, eventId, organizer.id);
+      if ([EventStatus.FINISHED, EventStatus.CANCELLED].includes(event.status)) throw new ConflictException('已结束或已取消球局不能修改固定搭子');
+      const participants = await tx.participant.findMany({ where: { eventId } });
+      try { validateFixedPairs(event.matchFormat, participants, fixedPairs); }
+      catch (error) { throw new BadRequestException(error instanceof Error ? error.message : '固定搭子配置无效'); }
+      const active = participants.filter((p) => p.status === ParticipantStatus.ACTIVE);
+      if (fixedPairs.length && pairCourtCapacity(event.matchFormat, active, fixedPairs) < Math.min(event.courtCount, Math.floor(active.length / 4))) throw new BadRequestException('固定搭子配置不足以排满当前可用场地，无法组成所需对阵');
+      await tx.event.update({ where: { id: eventId }, data: { fixedPairs, scheduleVersion: { increment: 1 } } });
+      if (event.status === EventStatus.IN_PROGRESS || event.status === EventStatus.SCHEDULE_READY) {
+        await tx.match.updateMany({ where: { eventId, status: MatchStatus.SCHEDULED }, data: { status: MatchStatus.CANCELLED } });
+        await this.generateSchedule(tx, eventId, true);
+      }
+      await this.audit(tx, eventId, organizer.id, 'FIXED_PAIRS_UPDATED', 'event', eventId, event.fixedPairs, fixedPairs);
+      return tx.event.findUniqueOrThrow({ where: { id: eventId } });
+    }, { timeout: 45000 }));
+  }
+
   private validateCreateInput(dto: CreateEventDto) {
     const shape = getMatchShape(dto.matchFormat);
+    if (dto.registrationMode === RegistrationMode.WechatSelfService && dto.fixedPairs?.length) throw new BadRequestException('请在球友报名后配置固定搭子');
     if (dto.registrationMode === RegistrationMode.OrganizerManaged) {
       const validation = validateManualRoster(dto.participants);
       if (!validation.valid) throw new BadRequestException(validation.issues.map((item) => item.message).join('；'));
       if (validation.normalized.length < shape.playersPerMatch) throw new BadRequestException(`${formatLabel(dto.matchFormat)}至少需要 ${shape.playersPerMatch} 人`);
+      try { validateFixedPairs(dto.matchFormat, validation.normalized, dto.fixedPairs ?? []); }
+      catch (error) { throw new BadRequestException(error instanceof Error ? error.message : '固定搭子配置无效'); }
+      if (dto.fixedPairs?.length && dto.courtCount > pairCourtCapacity(dto.matchFormat, validation.normalized, dto.fixedPairs)) throw new BadRequestException('固定搭子配置不足以排满所选场地');
       if (dto.matchFormat === MatchFormat.MixedDoubles) {
         const men = validation.normalized.filter((participant) => participant.gender === 'MALE').length;
         const women = validation.normalized.filter((participant) => participant.gender === 'FEMALE').length;
         if (men !== women) throw new BadRequestException('混双录入的男女人数必须相等');
-        if (dto.courtCount > Math.floor(Math.min(men, women) / 2)) throw new BadRequestException('场地数超过当前混双人数可同时进行的比赛数');
+        if (!dto.fixedPairs?.length && dto.courtCount > Math.floor(Math.min(men, women) / 2)) throw new BadRequestException('场地数超过当前混双人数可同时进行的比赛数');
       } else if (dto.courtCount > Math.floor(validation.normalized.length / shape.playersPerMatch)) {
         throw new BadRequestException('场地数超过当前人数可同时进行的比赛数');
       }
@@ -332,7 +363,11 @@ export class EventsService {
     const participants = await tx.participant.findMany({ where: { eventId, status: ParticipantStatus.ACTIVE }, orderBy: { joinedAt: 'asc' } });
     const shape = getMatchShape(event.matchFormat as MatchFormat);
     if (participants.length < shape.playersPerMatch) throw new BadRequestException('有效参赛人数不足，无法生成对阵');
-    if (event.matchFormat === MatchFormat.MixedDoubles) {
+    const fixedPairs = (event.fixedPairs ?? []) as string[][];
+    try { validateFixedPairs(event.matchFormat, participants, fixedPairs); }
+    catch (error) { throw new BadRequestException(error instanceof Error ? error.message : '固定搭子配置无效'); }
+    if (fixedPairs.length && pairCourtCapacity(event.matchFormat, participants, fixedPairs) < (regenerating ? 1 : event.courtCount)) throw new BadRequestException('当前固定搭子无法组成所需对阵，请调整搭子或名单');
+    if (event.matchFormat === MatchFormat.MixedDoubles && !fixedPairs.length) {
       const men = participants.filter((participant) => participant.gender === 'MALE').length;
       const women = participants.filter((participant) => participant.gender === 'FEMALE').length;
       if (!regenerating && men !== women) throw new BadRequestException('混双开始前男女人数必须相等');
@@ -350,6 +385,7 @@ export class EventsService {
     const baseInput = {
       participantIds: participants.map((participant) => participant.id),
       participantGenders: Object.fromEntries(participants.map((participant) => [participant.id, participant.gender])),
+      fixedPairs: fixedPairs.map((pair) => pair.map((number) => participants.find((p) => p.participantNumber === number)!.id)),
       format: event.matchFormat as MatchFormat,
       courtCount: event.courtCount,
     };

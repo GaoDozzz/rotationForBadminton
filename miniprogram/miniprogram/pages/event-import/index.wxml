@@ -1,8 +1,9 @@
 <view class="page import-page">
+  <navigator class="secondary-button" url="/pages/team-relay/index">百分大战数据导入 ›</navigator>
   <view class="card">
     <view class="heading">粘贴完整对阵信息</view>
-    <view class="hint">使用“分享 → 复制完整对阵（可导入）”生成的文字，可保留全部名单、对阵和比分。</view>
-    <textarea class="transfer-text" maxlength="180000" placeholder="在此粘贴完整对阵文字" value="{{text}}" bindinput="onTextInput" disabled="{{submitting}}" />
+    <view class="hint">粘贴“分享 → 复制完整对阵（可导入）”生成的紧凑JSON数据，保留名单、固定搭子、对阵和比分；也兼容旧版完整对阵文字。</view>
+    <textarea class="transfer-text" maxlength="180000" placeholder="粘贴完整JSON数据或旧版完整对阵文字" value="{{text}}" bindinput="onTextInput" disabled="{{submitting}}" />
     <view class="actions"><button class="secondary-button" bindtap="pasteText" disabled="{{submitting}}">粘贴文字</button><button class="primary-button" bindtap="previewImport" disabled="{{submitting || !text}}">预览导入</button></view>
   </view>
   <view wx:if="{{preview}}" class="card preview-card">

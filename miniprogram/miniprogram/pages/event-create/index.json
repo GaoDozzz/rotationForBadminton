@@ -1,3 +1,6 @@
 {
-  "navigationBarTitleText": "发起球局"
+  "navigationBarTitleText": "发起球局",
+  "usingComponents": {
+    "fixed-pair-editor": "/components/fixed-pair-editor/index"
+  }
 }

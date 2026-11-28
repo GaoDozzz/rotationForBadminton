@@ -4,7 +4,7 @@ export type ScoreTarget = 11 | 15 | 21 | 31;
 export interface LocalManualParticipant { localId: string; participantNumber: string; nickname: string; gender: Gender; level?: string; }
 export interface EventDraftRecord {
   id: string; title: string; description?: string; matchFormat: MatchFormat; registrationMode: RegistrationMode;
-  capacity?: number; courtCount: number; scoreTo: ScoreTarget; rounds: number;
+  capacity?: number; courtCount: number; scoreTo: ScoreTarget; rounds: number; fixedPairs?: string[][];
   manualParticipants: LocalManualParticipant[]; createdAt: number; updatedAt: number;
 }
 export type EventDraftInput = Omit<EventDraftRecord, 'id' | 'createdAt' | 'updatedAt'>;
@@ -12,7 +12,7 @@ export type EventStatus = 'REGISTRATION_OPEN' | 'REGISTRATION_CLOSED' | 'SCHEDUL
 export interface ApiParticipant { id: string; participantNumber: string; nickname: string; gender: Gender; level?: string; status: 'REGISTERED' | 'WAITLISTED' | 'ACTIVE' | 'WITHDRAWN'; }
 export interface ApiEventRecord {
   id: string; title: string; description?: string; shareCode: string; matchFormat: MatchFormat; registrationMode: RegistrationMode;
-  status: EventStatus; capacity?: number; courtCount: number; scoreTo: ScoreTarget; rounds: number;
+  status: EventStatus; capacity?: number; courtCount: number; scoreTo: ScoreTarget; rounds: number; fixedPairs?: string[][];
   participants?: ApiParticipant[]; _count?: { participants: number; matches: number }; createdAt: string; updatedAt: string;
 }
 export interface ApiMatchPlayer { side: 'A' | 'B'; position: number; participant: ApiParticipant; }

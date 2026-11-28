@@ -1,15 +1,22 @@
 import { request } from '../../services/api-client';
 import { deleteDraft, listDrafts, listPersistentDrafts } from '../../services/draft-service';
-import { deleteEvent, listEvents } from '../../services/event-api';
+import { deleteEvent, getEvent, listEvents, listMatches } from '../../services/event-api';
 import { beginOfflineSession, resetOfflineSession } from '../../services/offline-session';
 import { enterOfflineMode, isOfflineMode, leaveOfflineMode } from '../../services/runtime-mode';
+import { getRelay, listRelays, resetOfflineRelays } from '../../services/team-relay-api';
+import { completeEventShare } from '../../services/match-share';
+import { copyShareText } from '../../services/share-service';
+import { packRelay } from '../../shared/team-relay';
 import type { ApiEventRecord, EventDraftRecord } from '../../shared/models';
 
 type Category = 'ALL' | 'IN_PROGRESS' | 'REGISTRATION_OPEN' | 'DRAFT' | 'FINISHED';
+type OfflineExport = { id: string; label: string; kind: 'event' | 'relay' };
 interface HomeData {
   serverStatus: 'checking' | 'online' | 'offline'; drafts: EventDraftRecord[]; events: ApiEventRecord[];
   inProgressEvents: ApiEventRecord[]; registrationEvents: ApiEventRecord[]; finishedEvents: ApiEventRecord[];
   activeCategory: Category; openRowKey: string; loading: boolean; offlineMode: boolean;
+  offlineExit: 'closed' | 'confirm' | 'export'; exportItems: OfflineExport[]; exportIndex: number;
+  offlineExportBusy: boolean; exportMessage: string;
 }
 interface HomeMethods {
   loadData(): Promise<void>; applyEventLists(events: ApiEventRecord[], offlineMode: boolean): void; checkServer(): Promise<void>; createEvent(): void; selectCategory(event: WechatMiniprogram.TouchEvent): void;
@@ -18,13 +25,16 @@ interface HomeMethods {
   removeEvent(event: WechatMiniprogram.TouchEvent): Promise<void>; onRowTouchStart(event: WechatMiniprogram.TouchEvent): void;
   onRowTouchEnd(event: WechatMiniprogram.TouchEvent): void; onDraftLongPress(event: WechatMiniprogram.TouchEvent): Promise<void>;
   onEventLongPress(event: WechatMiniprogram.TouchEvent): Promise<void>; closeActions(): void;
-  useOfflineMode(): void; restartAndReconnect(): Promise<void>; importGame(): void;
+  useOfflineMode(): void; restartAndReconnect(): void; importGame(): void;
+  closeOfflineExit(): void; showOfflineExports(): Promise<void>; confirmOfflineExit(): void; returnToOfflineExit(): void;
+  chooseOfflineExport(event: WechatMiniprogram.CustomEvent<{ value: string }>): void; copyOfflineExport(): Promise<void>;
 }
 
 let gesture: { x: number; y: number; key: string } | undefined;
 
 Page<HomeData, HomeMethods>({
-  data: { serverStatus: 'checking', drafts: [], events: [], inProgressEvents: [], registrationEvents: [], finishedEvents: [], activeCategory: 'ALL', openRowKey: '', loading: false, offlineMode: false },
+  data: { serverStatus: 'checking', drafts: [], events: [], inProgressEvents: [], registrationEvents: [], finishedEvents: [], activeCategory: 'ALL', openRowKey: '', loading: false, offlineMode: false,
+    offlineExit: 'closed', exportItems: [], exportIndex: 0, offlineExportBusy: false, exportMessage: '' },
   onShow() { void this.loadData(); },
   async loadData() {
     this.setData({ loading: true, drafts: listDrafts() });
@@ -50,11 +60,54 @@ Page<HomeData, HomeMethods>({
     beginOfflineSession(listPersistentDrafts()); enterOfflineMode();
     void wx.showToast({ title: '已进入离线模式', icon: 'success' }); void this.loadData();
   },
-  async restartAndReconnect() {
-    const result = await wx.showModal({ title: '退出离线并重新连接', content: '本次离线创建的球局和离线草稿变更将被清除，原有持久草稿不受影响。是否继续？', confirmText: '重新进入' });
-    if (!result.confirm) return;
-    resetOfflineSession(); leaveOfflineMode();
+  restartAndReconnect() {
+    if (isOfflineMode()) this.setData({ offlineExit: 'confirm', exportMessage: '' });
+  },
+  closeOfflineExit() {
+    if (!this.data.offlineExportBusy) this.setData({ offlineExit: 'closed' });
+  },
+  returnToOfflineExit() {
+    if (!this.data.offlineExportBusy) this.setData({ offlineExit: 'confirm' });
+  },
+  confirmOfflineExit() {
+    if (!isOfflineMode() || this.data.offlineExit !== 'confirm' || this.data.offlineExportBusy) return;
+    this.setData({ offlineExit: 'closed' });
+    resetOfflineSession(); resetOfflineRelays(); leaveOfflineMode();
     void wx.reLaunch({ url: '/pages/home/index' });
+  },
+  async showOfflineExports() {
+    if (!isOfflineMode() || this.data.offlineExit !== 'confirm' || this.data.offlineExportBusy) return;
+    this.setData({ offlineExit: 'export', offlineExportBusy: true, exportIndex: 0, exportItems: [], exportMessage: '' });
+    try {
+      const [events, relays] = await Promise.all([listEvents(), listRelays()]);
+      this.setData({ exportItems: [
+        ...events.map((event): OfflineExport => ({ id: event.id, label: `个人赛 · ${event.title}`, kind: 'event' })),
+        ...relays.map((relay): OfflineExport => ({ id: relay.id, label: `团体赛 · ${relay.name}`, kind: 'relay' })),
+      ] });
+    } catch {
+      this.setData({ exportMessage: '读取离线活动失败，请返回后重试。' });
+    } finally { this.setData({ offlineExportBusy: false }); }
+  },
+  chooseOfflineExport(event) {
+    if (!this.data.offlineExportBusy) this.setData({ exportIndex: Number(event.detail.value), exportMessage: '' });
+  },
+  async copyOfflineExport() {
+    const item = this.data.exportItems[this.data.exportIndex];
+    if (!item || !isOfflineMode() || this.data.offlineExit !== 'export' || this.data.offlineExportBusy) return;
+    this.setData({ offlineExportBusy: true, exportMessage: '' });
+    try {
+      let text: string;
+      if (item.kind === 'relay') text = packRelay((await getRelay(item.id)).actions);
+      else {
+        const [event, matches] = await Promise.all([getEvent(item.id), listMatches(item.id, 'ALL')]);
+        text = completeEventShare(event, matches);
+      }
+      await copyShareText(text);
+      this.setData({ exportMessage: `已复制「${item.label}」。请粘贴到聊天或备忘录保存，再复制下一项。` });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '剪贴板写入失败，请重试';
+      this.setData({ exportMessage: `导出失败：${reason}。当前离线数据仍在。` });
+    } finally { this.setData({ offlineExportBusy: false }); }
   },
   selectCategory(event) { this.setData({ activeCategory: event.currentTarget.dataset.category as Category, openRowKey: '' }); },
   openDraft(event) { if (this.data.openRowKey) { this.closeActions(); return; } void wx.navigateTo({ url: `/pages/draft-detail/index?id=${String(event.currentTarget.dataset.id)}` }); },

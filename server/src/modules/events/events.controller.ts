@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Inject, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { CreateEventDto, ImportEventDto, JoinEventDto, UpdateMatchPlayersDto, UpdateMatchScoreDto, WithdrawParticipantDto } from './event.dto';
+import { CreateEventDto, ImportEventDto, JoinEventDto, UpdateFixedPairsDto, UpdateMatchPlayersDto, UpdateMatchScoreDto, WithdrawParticipantDto } from './event.dto';
 import { EventQueryService } from './event-query.service';
 import { EventsService } from './events.service';
 import { LocalDevelopmentGuard } from './local-development.guard';
@@ -18,6 +18,7 @@ export class EventsController {
   @Post('share/:shareCode/join') join(@Param('shareCode') shareCode: string, @Body() dto: JoinEventDto) { return this.events.join(shareCode, LOCAL_IDENTITY, dto); }
   @Get(':eventId') get(@Param('eventId') eventId: string) { return this.queries.get(eventId); }
   @Post(':eventId/start') start(@Param('eventId') eventId: string) { return this.events.start(eventId, LOCAL_IDENTITY); }
+  @Put(':eventId/fixed-pairs') fixedPairs(@Param('eventId') eventId: string, @Body() dto: UpdateFixedPairsDto) { return this.events.updateFixedPairs(eventId, LOCAL_IDENTITY, dto.fixedPairs); }
   @Delete(':eventId') remove(@Param('eventId') eventId: string) { return this.events.softDelete(eventId, LOCAL_IDENTITY); }
   @Get(':eventId/matches') matches(@Param('eventId') eventId: string, @Query('filter') filter: 'ALL' | 'PENDING' | 'LIVE' | 'FINISHED' = 'ALL') { return this.events.listMatches(eventId, filter); }
   @Post(':eventId/matches/regenerate') regenerateMatches(@Param('eventId') eventId: string) { return this.events.regenerateMatches(eventId, LOCAL_IDENTITY); }

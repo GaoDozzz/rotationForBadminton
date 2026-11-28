@@ -3,6 +3,7 @@ import type { EventDraftInput, EventDraftRecord, LocalManualParticipant, ScoreTa
 import { DraftLimitError, deleteDraft, getDraft, listDrafts, saveDraft } from '../../services/draft-service';
 import { createEvent } from '../../services/event-api';
 import { isOfflineMode } from '../../services/runtime-mode';
+import { validateFixedPairs, pairCourtCapacity } from '../../shared/fixed-partners';
 
 const COURT_OPTIONS = Array.from({ length: 16 }, (_, index) => index + 1);
 const SCORE_OPTIONS: ScoreTarget[] = [11, 15, 21, 31];
@@ -15,7 +16,7 @@ interface EventDraftData {
   scoreTo: ScoreTarget; scoreOptions: ScoreTarget[]; scoreIndex: number;
   rounds: number; roundOptions: number[]; roundIndex: number; recommendedRounds: number;
   levelOptions: string[]; manualNumber: string; manualNickname: string; manualGender: Gender | ''; manualLevel: string; manualLevelIndex: number;
-  manualParticipants: LocalManualParticipant[]; submitting: boolean; draftLimitReached: boolean; offlineMode: boolean;
+  manualParticipants: LocalManualParticipant[]; fixedPairs: string[][]; submitting: boolean; draftLimitReached: boolean; offlineMode: boolean;
 }
 interface EventCreateMethods {
   onTitleInput(event: WechatMiniprogram.Input): void; onDescriptionInput(event: WechatMiniprogram.TextareaInput): void;
@@ -26,6 +27,7 @@ interface EventCreateMethods {
   onManualNicknameInput(event: WechatMiniprogram.Input): void; selectManualGender(event: WechatMiniprogram.TouchEvent): void;
   addManualParticipant(): void; onParticipantNumberBlur(event: WechatMiniprogram.Input): void; removeManualParticipant(event: WechatMiniprogram.TouchEvent): void;
   saveCurrentDraft(): Promise<void>; startCurrentEvent(): Promise<void>; cancelChanges(): void;
+  onFixedPairsChange(event: WechatMiniprogram.CustomEvent<{ pairs: string[][] }>): void;
 }
 
 Page<EventDraftData, EventCreateMethods>({
@@ -35,7 +37,7 @@ Page<EventDraftData, EventCreateMethods>({
     courtCount: 1, courtOptions: COURT_OPTIONS, courtIndex: 0, scoreTo: 21, scoreOptions: SCORE_OPTIONS, scoreIndex: 2,
     rounds: 10, roundOptions: ROUND_OPTIONS, roundIndex: 9, recommendedRounds: 10,
     levelOptions: LEVEL_OPTIONS, manualNumber: '1', manualNickname: '', manualGender: '', manualLevel: '', manualLevelIndex: 0,
-    manualParticipants: [], submitting: false, draftLimitReached: false, offlineMode: false,
+    manualParticipants: [], fixedPairs: [], submitting: false, draftLimitReached: false, offlineMode: false,
   },
   onLoad(query) {
     const offlineMode = isOfflineMode();
@@ -51,8 +53,10 @@ Page<EventDraftData, EventCreateMethods>({
   },
   onTitleInput(event) { this.setData({ title: event.detail.value }); },
   onDescriptionInput(event) { this.setData({ description: event.detail.value }); },
+  onFixedPairsChange(event) { this.setData({ fixedPairs: event.detail.pairs }); },
   selectFormat(event) {
     const matchFormat = event.currentTarget.dataset.format as MatchFormat;
+    if (matchFormat === MatchFormat.Singles) this.setData({ fixedPairs: [] });
     const capacityOptions = getCapacityOptions(matchFormat);
     const currentCapacity = this.data.capacity ?? capacityOptions[0] ?? 2;
     const capacity = capacityOptions.includes(currentCapacity) ? currentCapacity : capacityOptions[0] ?? 2;
@@ -61,7 +65,7 @@ Page<EventDraftData, EventCreateMethods>({
   selectRegistrationMode(event) {
     const mode = event.currentTarget.dataset.mode as RegistrationMode;
     if (this.data.offlineMode && mode === RegistrationMode.WechatSelfService) { void wx.showToast({ title: '离线模式无法使用微信自主报名', icon: 'none' }); return; }
-    this.setData({ registrationMode: mode, recommendedRounds: 10 });
+    this.setData({ registrationMode: mode, recommendedRounds: 10, fixedPairs: mode === RegistrationMode.WechatSelfService ? [] : this.data.fixedPairs });
   },
   onCapacityChange(event) { const capacityIndex = Number(event.detail.value); const capacity = this.data.capacityOptions[capacityIndex]; if (capacity !== undefined) this.setData({ capacity, capacityIndex }); },
   onCourtChange(event) { const courtIndex = Number(event.detail.value); const courtCount = COURT_OPTIONS[courtIndex]; if (courtCount !== undefined) this.setData({ courtCount, courtIndex }); },
@@ -93,12 +97,14 @@ Page<EventDraftData, EventCreateMethods>({
       this.setData({ manualParticipants: [...this.data.manualParticipants] }); return;
     }
     const manualParticipants = this.data.manualParticipants.map((item) => item.localId === localId ? { ...item, participantNumber } : item);
-    this.setData({ manualParticipants, manualNumber: getNextParticipantNumber(manualParticipants) });
+    const oldNumber = this.data.manualParticipants.find((p) => p.localId === localId)?.participantNumber;
+    this.setData({ manualParticipants, fixedPairs: this.data.fixedPairs.map((pair) => pair.map((id) => id === oldNumber ? participantNumber : id)), manualNumber: getNextParticipantNumber(manualParticipants) });
   },
   removeManualParticipant(event) {
     const localId = String(event.currentTarget.dataset.id);
+    const removedNumber = this.data.manualParticipants.find((p) => p.localId === localId)?.participantNumber;
     const manualParticipants = this.data.manualParticipants.filter((item) => item.localId !== localId);
-    this.setData({ manualParticipants, manualNumber: getNextParticipantNumber(manualParticipants) });
+    this.setData({ manualParticipants, fixedPairs: this.data.fixedPairs.filter((pair) => !pair.includes(removedNumber ?? '')), manualNumber: getNextParticipantNumber(manualParticipants) });
   },
   async saveCurrentDraft() {
     if (this.data.submitting) return;
@@ -133,6 +139,9 @@ function buildInput(data: EventDraftData): EventDraftInput | undefined {
   if (!title) { void wx.showToast({ title: '请填写球局名称', icon: 'none' }); return undefined; }
   if (description.length > 500) { void wx.showToast({ title: '比赛说明不能超过 500 字', icon: 'none' }); return undefined; }
   if (data.registrationMode === RegistrationMode.OrganizerManaged) {
+    try { validateFixedPairs(data.matchFormat, data.manualParticipants, data.fixedPairs); }
+    catch (error) { void wx.showToast({ title: error instanceof Error ? error.message : '搭子配置无效', icon: 'none' }); return undefined; }
+    if (data.fixedPairs.length && data.courtCount > pairCourtCapacity(data.matchFormat, data.manualParticipants, data.fixedPairs)) { void wx.showToast({ title: '固定搭子配置不足以排满所选场地', icon: 'none' }); return undefined; }
     const minimum = data.matchFormat === MatchFormat.Singles ? 2 : 4;
     const label = data.matchFormat === MatchFormat.Singles ? '单打' : data.matchFormat === MatchFormat.MixedDoubles ? '双打混双' : '双打';
     if (data.manualParticipants.length < minimum) { void wx.showToast({ title: `${label}至少录入 ${minimum} 人`, icon: 'none' }); return undefined; }
@@ -141,7 +150,7 @@ function buildInput(data: EventDraftData): EventDraftInput | undefined {
       const women = data.manualParticipants.filter((item) => item.gender === Gender.Female).length;
       if (men !== women) { void wx.showToast({ title: `混双要求男女人数相等，当前男 ${men} 人、女 ${women} 人`, icon: 'none' }); return undefined; }
       const supportedCourts = Math.floor(Math.min(men, women) / 2);
-      if (data.courtCount > supportedCourts) { void wx.showToast({ title: `当前男女比例最多支持 ${supportedCourts} 块场地`, icon: 'none' }); return undefined; }
+      if (!data.fixedPairs.length && data.courtCount > supportedCourts) { void wx.showToast({ title: `当前男女比例最多支持 ${supportedCourts} 块场地`, icon: 'none' }); return undefined; }
     } else if (data.courtCount > Math.floor(data.manualParticipants.length / minimum)) {
       void wx.showToast({ title: `当前人数最多支持 ${Math.floor(data.manualParticipants.length / minimum)} 块场地`, icon: 'none' }); return undefined;
     }
@@ -150,7 +159,7 @@ function buildInput(data: EventDraftData): EventDraftInput | undefined {
   return {
     title, description: description || undefined, matchFormat: data.matchFormat, registrationMode: data.registrationMode,
     capacity: data.registrationMode === RegistrationMode.OrganizerManaged ? data.manualParticipants.length : data.capacity,
-    courtCount: data.courtCount, scoreTo: data.scoreTo, rounds: data.rounds,
+    courtCount: data.courtCount, scoreTo: data.scoreTo, rounds: data.rounds, fixedPairs: data.fixedPairs,
     manualParticipants: data.registrationMode === RegistrationMode.OrganizerManaged ? data.manualParticipants : [],
   };
 }
@@ -171,7 +180,7 @@ function applyDraftToPage(page: WechatMiniprogram.Page.Instance<EventDraftData, 
     registrationMode: draft.registrationMode, capacity, capacityOptions, capacityIndex: Math.max(0, capacityOptions.indexOf(capacity)),
     courtCount: draft.courtCount, courtIndex: Math.max(0, COURT_OPTIONS.indexOf(draft.courtCount)),
     scoreTo: draft.scoreTo, scoreIndex: Math.max(0, SCORE_OPTIONS.indexOf(draft.scoreTo)), rounds: draft.rounds,
-    roundIndex: Math.max(0, draft.rounds - 1), recommendedRounds: 10, manualParticipants: draft.manualParticipants,
+    roundIndex: Math.max(0, draft.rounds - 1), recommendedRounds: 10, manualParticipants: draft.manualParticipants, fixedPairs: draft.fixedPairs ?? [],
     manualNumber: getNextParticipantNumber(draft.manualParticipants), draftLimitReached: false,
   });
 }

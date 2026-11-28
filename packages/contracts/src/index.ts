@@ -4,6 +4,8 @@ export enum MatchFormat {
   MixedDoubles = 'MIXED_DOUBLES',
 }
 export * from './event-transfer';
+export * from './fixed-partners';
+export { applyRelay, MAX_ACTIONS, packRelay, replayRelay, unpackRelay, type Action, type RelayLog } from './team-relay';
 
 export enum PlayMode {
   FreeRotation = 'FREE_ROTATION',

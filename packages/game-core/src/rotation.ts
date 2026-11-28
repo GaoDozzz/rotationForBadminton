@@ -16,6 +16,7 @@ export interface RotationHistoryMatch {
 export interface GenerateRotationInput {
   participantIds: readonly string[];
   participantGenders?: Readonly<Record<string, 'MALE' | 'FEMALE'>>;
+  fixedPairs?: string[][];
   format: MatchFormat;
   courtCount: number;
   rounds?: number;

@@ -18,6 +18,7 @@ export class CreateEventDto {
   @IsInt() @Min(1) @Max(16) courtCount!: number;
   @IsIn([11, 15, 21, 31]) scoreTo!: 11 | 15 | 21 | 31;
   @IsInt() @Min(1) @Max(20) rounds!: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(32) fixedPairs?: string[][];
   @IsArray() @ArrayMaxSize(64) @ValidateNested({ each: true }) @Type(() => ParticipantInputDto) participants: ParticipantInputDto[] = [];
 }
 
@@ -43,4 +44,7 @@ export class UpdateMatchPlayersDto {
 
 export class ImportEventDto {
   @IsString() @MinLength(1) @MaxLength(180000) text!: string;
+}
+export class UpdateFixedPairsDto {
+  @IsArray() @ArrayMaxSize(32) fixedPairs!: string[][];
 }

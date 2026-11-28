@@ -1,10 +1,11 @@
 import { MatchFormat, RegistrationMode } from '../../shared/contracts';
 import type { ApiEventRecord, ApiMatchRecord, ApiParticipant, ApiRankingEntry } from '../../shared/models';
 import { startEvent } from '../../services/event-actions-api';
-import { deleteEvent, getEvent, listMatches, listRankings, regenerateMatches, updateMatchPlayers, updateMatchScore } from '../../services/event-api';
+import { deleteEvent, getEvent, listMatches, listRankings, regenerateMatches, updateMatchPlayers, updateMatchScore, updateFixedPairs } from '../../services/event-api';
 import { buildAndSharePoster, copyShareText, isActionSheetCancel } from '../../services/share-service';
 import { isOfflineMode } from '../../services/runtime-mode';
 import { completeEventShare, matchPosterRows } from '../../services/match-share';
+import { adjustPairLineup } from '../../shared/fixed-partners';
 
 type DetailTab = 'INFO' | 'MATCHES' | 'RANKING';
 type MatchFilter = 'ALL' | 'PENDING' | 'LIVE' | 'FINISHED';
@@ -14,6 +15,7 @@ interface MatchPreview extends ApiMatchRecord {
 }
 interface RoundPreview { roundNumber: number; matches: MatchPreview[]; completedCount: number; }
 interface EventDetailData {
+  pairsVisible: boolean; editingPairs: string[][]; pairSummary: string; savingPairs: boolean;
   eventId: string; event?: ApiEventRecord; activeTab: DetailTab; formatLabel: string; registrationLabel: string; statusLabel: string;
   participants: ParticipantView[]; selectableParticipants: ParticipantView[]; participantNames: string[]; rankings: ApiRankingEntry[]; allMatches: MatchPreview[]; roundGroups: RoundPreview[];
   loading: boolean; submitting: boolean; filterVisible: boolean; statusFilter: MatchFilter; selectedParticipantIds: string[]; filterCount: number; offlineMode: boolean; posterCanvasHeight: number;
@@ -21,6 +23,7 @@ interface EventDetailData {
   lineupSlots: number[]; lineupIndices: number[]; canAdjustPlayers: boolean; savingMatch: boolean; managingMatches: boolean; lineupSelectorVisible: boolean; activeLineupSlot: number;
 }
 interface EventDetailMethods {
+  openPairs(): void; closePairs(): void; onPairsChange(event: WechatMiniprogram.CustomEvent<{ pairs: string[][] }>): void; savePairs(): Promise<void>;
   noop(): void;
   loadEvent(eventId: string): Promise<void>; selectTab(event: WechatMiniprogram.TouchEvent): void;
   openParticipantManage(): void; beginEvent(): Promise<void>; deleteCurrentEvent(): Promise<void>; shareRankings(): Promise<void>; shareMatches(): Promise<void>; openMatchManage(): Promise<void>; regenerateCurrentMatches(): Promise<void>;
@@ -33,6 +36,7 @@ interface EventDetailMethods {
 
 Page<EventDetailData, EventDetailMethods>({
   data: {
+    pairsVisible: false, editingPairs: [], pairSummary: '', savingPairs: false,
     eventId: '', activeTab: 'INFO', formatLabel: '', registrationLabel: '', statusLabel: '', participants: [], selectableParticipants: [], participantNames: [],
     rankings: [], allMatches: [], roundGroups: [], loading: true, submitting: false, offlineMode: false, posterCanvasHeight: 880,
     filterVisible: false, statusFilter: 'ALL', selectedParticipantIds: [], filterCount: 0,
@@ -45,6 +49,20 @@ Page<EventDetailData, EventDetailMethods>({
   },
   onShow() { if (this.data.eventId) void this.loadEvent(this.data.eventId); },
   noop() {},
+  openPairs() { this.setData({ pairsVisible: true, editingPairs: (this.data.event?.fixedPairs ?? []).map((pair) => [...pair]) }); },
+  closePairs() { if (!this.data.savingPairs) this.setData({ pairsVisible: false }); },
+  onPairsChange(event) { this.setData({ editingPairs: event.detail.pairs }); },
+  async savePairs() {
+    if (this.data.savingPairs) return;
+    const pending = this.data.allMatches.filter((m) => m.status === 'SCHEDULED').length;
+    const locked = this.data.allMatches.filter((m) => !['SCHEDULED', 'CANCELLED'].includes(m.status)).length;
+    const result = await wx.showModal({ title: '确认固定搭子配置', content: `将保留 ${locked} 场已开始记录，重新安排 ${pending} 场未开始对阵，总轮数不变。若无法排阵，本次变更不会保存。是否继续？` });
+    if (!result.confirm) return;
+    this.setData({ savingPairs: true });
+    try { await updateFixedPairs(this.data.eventId, this.data.editingPairs); await this.loadEvent(this.data.eventId); this.setData({ pairsVisible: false }); void wx.showToast({ title: '固定搭子已更新', icon: 'success' }); }
+    catch (error) { void wx.showModal({ title: '无法更新固定搭子', content: error instanceof Error ? error.message : '保存失败', showCancel: false }); }
+    finally { this.setData({ savingPairs: false }); }
+  },
   async loadEvent(eventId) {
     try {
       const [event, rankings, matches] = await Promise.all([getEvent(eventId), listRankings(eventId), listMatches(eventId, 'ALL')]);
@@ -54,9 +72,10 @@ Page<EventDetailData, EventDetailMethods>({
         return { ...participant, points: row?.points ?? 0, rank: row?.rank, matchesPlayed: row?.matchesPlayed ?? 0, filterSelected: this.data.selectedParticipantIds.includes(participant.id) };
       });
       const allMatches = matches.map(toMatchPreview);
-      const selectableParticipants = participants.filter((item) => item.status !== 'WITHDRAWN');
+      const selectableParticipants = participants.filter((item) => !['WITHDRAWN', 'WAITLISTED'].includes(item.status));
       this.setData({
         event, rankings, participants, selectableParticipants, participantNames: selectableParticipants.map((item) => `${item.participantNumber} · ${item.nickname}`), allMatches,
+        pairSummary: (event.fixedPairs ?? []).map((pair) => pair.map((id) => `${id}·${participants.find((p) => p.participantNumber === id)?.nickname ?? ''}`).join(' ↔ ')).join('\n'),
         formatLabel: event.matchFormat === MatchFormat.Singles ? '单打' : event.matchFormat === MatchFormat.MixedDoubles ? '双打混双' : '双打',
         registrationLabel: event.registrationMode === RegistrationMode.OrganizerManaged ? '组织者录入' : '微信自主报名',
         statusLabel: eventStatusLabel(event.status), loading: false,
@@ -129,6 +148,15 @@ Page<EventDetailData, EventDetailMethods>({
     const slot = this.data.activeLineupSlot; const participantIndex = Number(event.currentTarget.dataset.index);
     if (!this.data.canAdjustPlayers || this.data.savingMatch || slot < 0 || slot >= this.data.lineupIndices.length || !this.data.selectableParticipants[participantIndex]) return;
     const lineupIndices = [...this.data.lineupIndices];
+    if (this.data.event?.fixedPairs?.length) {
+      try {
+        const roster = this.data.selectableParticipants;
+        const next = adjustPairLineup(this.data.event.matchFormat, roster, this.data.event.fixedPairs,
+          lineupIndices.map((index) => roster[index]!.participantNumber), slot, roster[participantIndex]!.participantNumber);
+        this.setData({ lineupIndices: next.map((number) => roster.findIndex((p) => p.participantNumber === number)), lineupSelectorVisible: false, activeLineupSlot: -1 });
+      } catch (error) { void wx.showToast({ title: error instanceof Error ? error.message : '无法调整人员', icon: 'none' }); }
+      return;
+    }
     // 选择本场另一位置的人员时交换两个位置，保持每场参赛人员唯一。
     // 直接覆盖会产生重复人员，在线/离线保存都会被拒绝；交换也支持四人双打调整搭档。
     const occupiedSlot = lineupIndices.indexOf(participantIndex);

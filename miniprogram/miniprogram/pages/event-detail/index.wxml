@@ -7,6 +7,7 @@
   <view class="tabs"><view class="tab {{activeTab === 'INFO' ? 'active' : ''}}" data-tab="INFO" bindtap="selectTab">比赛信息</view><view class="tab {{activeTab === 'MATCHES' ? 'active' : ''}}" data-tab="MATCHES" bindtap="selectTab">对阵</view><view class="tab {{activeTab === 'RANKING' ? 'active' : ''}}" data-tab="RANKING" bindtap="selectTab">排名</view></view>
 
   <view wx:if="{{activeTab === 'INFO'}}">
+    <view wx:if="{{event.matchFormat !== 'SINGLES'}}" class="card"><view class="section-head"><view class="section-title">固定搭子</view><view wx:if="{{event.status !== 'FINISHED' && event.status !== 'CANCELLED'}}" class="share-ranking" bindtap="openPairs">管理搭子</view></view><view class="description-text">{{pairSummary || '未设置 · 保持自由搭档'}}</view></view>
     <view wx:if="{{event.description}}" class="card description-card"><view class="section-title">比赛说明</view><view class="description-text">{{event.description}}</view></view>
     <view wx:if="{{event.status === 'REGISTRATION_OPEN' || event.status === 'REGISTRATION_CLOSED' || event.status === 'SCHEDULE_READY'}}" class="actions"><button wx:if="{{!offlineMode && event.registrationMode === 'WECHAT_SELF_SERVICE'}}" class="primary-button" open-type="share">分享报名</button><button class="secondary-button" loading="{{submitting}}" disabled="{{submitting}}" bindtap="beginEvent">生成对阵并开始</button></view>
     <button wx:if="{{event.status === 'IN_PROGRESS'}}" class="manage-button" bindtap="openParticipantManage"><view class="manage-icon">调</view><view class="manage-copy"><view class="manage-title">人员调整</view><view class="manage-subtitle">临时退出后智能重排剩余场次 · 总轮数不变</view></view><view class="manage-arrow">›</view></button>
@@ -32,6 +33,7 @@
     <view class="ranking-card"><view wx:for="{{rankings}}" wx:key="participantId" class="ranking-row"><view class="rank rank-{{item.rank}}">{{item.rank}}</view><view class="ranking-person"><view class="ranking-name">{{item.participant.nickname}}</view><view class="ranking-meta">{{item.matchesPlayed}} 场 · {{item.wins}} 胜 {{item.losses}} 负 · 得 {{item.scored}} / 失 {{item.conceded}}</view></view><view class="ranking-points {{item.points > 0 ? 'positive' : item.points < 0 ? 'negative' : ''}}">{{item.points > 0 ? '+' : ''}}{{item.points}}<text> 分</text></view></view></view>
   </view>
 
+  <view wx:if="{{pairsVisible}}" class="modal-mask" bindtap="closePairs"><view class="modal-panel" catchtap="noop"><view class="modal-title">管理固定搭子</view><fixed-pair-editor participants="{{selectableParticipants}}" value="{{editingPairs}}" disabled="{{savingPairs}}" bindchange="onPairsChange"/><view class="modal-actions"><button class="ghost-button" disabled="{{savingPairs}}" bindtap="closePairs">取消</button><button class="primary-button" loading="{{savingPairs}}" disabled="{{savingPairs}}" bindtap="savePairs">确认配置</button></view></view></view>
   <view wx:if="{{filterVisible}}" class="modal-mask" bindtap="closeFilter">
     <view class="modal-panel filter-panel" catchtap="noop">
       <view class="modal-title">筛选对阵</view><view class="filter-label">比赛状态</view>

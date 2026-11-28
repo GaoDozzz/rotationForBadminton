@@ -10,7 +10,7 @@ export function completeEventShare(event: ApiEventRecord, allMatches: readonly A
   return formatEventTransfer({
     version: 1, title: event.title, description: event.description, matchFormat: event.matchFormat,
     status: event.status, courtCount: event.courtCount, rounds: event.rounds, scoreTo: event.scoreTo, capacity: event.capacity,
-    participants: event.participants ?? [], matches: rows,
+    participants: event.participants ?? [], matches: rows, ...(event.fixedPairs?.length ? { fixedPairs: event.fixedPairs } : {}),
   } as EventTransfer);
 }
 export interface MatchPosterRow { roundNumber: number; courtNumber: number; teamA: string; teamB: string; score: string; status: string; winner: '' | 'A' | 'B'; }

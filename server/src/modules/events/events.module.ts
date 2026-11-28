@@ -4,6 +4,7 @@ import { EventsController } from './events.controller';
 import { EventsService } from './events.service';
 import { IdentityService } from './identity.service';
 import { LocalDevelopmentGuard } from './local-development.guard';
+import { TeamRelaysController } from './team-relays.controller';
 
-@Module({ controllers: [EventsController], providers: [EventsService, IdentityService, EventQueryService, LocalDevelopmentGuard] })
+@Module({ controllers: [EventsController, TeamRelaysController], providers: [EventsService, IdentityService, EventQueryService, LocalDevelopmentGuard] })
 export class EventsModule {}

@@ -69,10 +69,26 @@ model User {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
   organizedEvents Event[] @relation("EventOrganizer")
+  teamRelays TeamRelay[]
   participants Participant[]
   drafts EventDraft[]
   auditLogs AuditLog[] @relation("AuditActor")
   @@map("users")
+}
+
+model TeamRelay {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @map("owner_id") @db.Uuid
+  createKey String @map("create_key") @db.VarChar(64)
+  scorerKey String? @map("scorer_key") @db.VarChar(64)
+  name String @db.VarChar(40)
+  revision Int @default(0)
+  actions Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+  owner User @relation(fields: [ownerId], references: [id])
+  @@unique([ownerId, createKey])
+  @@index([ownerId, updatedAt(sort: Desc)])
+  @@map("team_relays")
 }
 
 model EventDraft {
@@ -107,6 +123,7 @@ model Event {
   scoreTo Int @map("score_to")
   rounds Int
   scheduleVersion Int @default(0) @map("schedule_version")
+  fixedPairs Json @default("[]") @map("fixed_pairs")
   startedAt DateTime? @map("started_at")
   finishedAt DateTime? @map("finished_at")
   deletedAt DateTime? @map("deleted_at")

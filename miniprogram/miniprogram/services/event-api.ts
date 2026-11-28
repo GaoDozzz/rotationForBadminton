@@ -3,7 +3,7 @@ import { RegistrationMode } from '../shared/contracts';
 import { request } from './api-client';
 import { createOfflineEvent, deleteOfflineEvent, getOfflineEvent, listOfflineEvents, listOfflineMatches, listOfflineRankings, regenerateOfflineMatches, updateOfflinePlayers, updateOfflineScore } from './offline-session';
 import { isOfflineMode } from './runtime-mode';
-import { importOfflineEvent } from './offline-session';
+import { importOfflineEvent, updateOfflineFixedPairs } from './offline-session';
 import { formatEventTransfer, type EventTransfer } from '../shared/event-transfer';
 
 export async function importEvent(data: EventTransfer): Promise<ApiEventRecord> {
@@ -19,7 +19,7 @@ export function createEvent(draft: Omit<EventDraftRecord, 'id' | 'createdAt' | '
     body: {
       title: draft.title, description: draft.description, matchFormat: draft.matchFormat, registrationMode: draft.registrationMode,
       capacity: organizerManaged ? undefined : draft.capacity, courtCount: draft.courtCount, scoreTo: draft.scoreTo, rounds: draft.rounds,
-      participants: organizerManaged ? draft.manualParticipants.map(({ participantNumber, nickname, gender, level }) => ({ participantNumber, nickname, gender, level })) : [],
+      participants: organizerManaged ? draft.manualParticipants.map(({ participantNumber, nickname, gender, level }) => ({ participantNumber, nickname, gender, level })) : [], fixedPairs: draft.fixedPairs ?? [],
     },
   });
 }
@@ -32,3 +32,4 @@ export function updateMatchScore(eventId: string, matchId: string, teamAScore: n
 export function updateMatchPlayers(eventId: string, matchId: string, teamAPlayerIds: string[], teamBPlayerIds: string[]): Promise<ApiMatchRecord> { return isOfflineMode() ? Promise.resolve(updateOfflinePlayers(eventId, matchId, teamAPlayerIds, teamBPlayerIds)) : request({ path: `/events/${eventId}/matches/${matchId}/players`, method: 'PUT', body: { teamAPlayerIds, teamBPlayerIds } }); }
 export function listRankings(eventId: string): Promise<ApiRankingEntry[]> { return isOfflineMode() ? Promise.resolve(listOfflineRankings(eventId)) : request({ path: `/events/${eventId}/rankings` }); }
 export function regenerateMatches(eventId: string): Promise<ApiEventRecord> { return isOfflineMode() ? Promise.resolve(regenerateOfflineMatches(eventId)) : request({ path: `/events/${eventId}/matches/regenerate`, method: 'POST' }); }
+export function updateFixedPairs(eventId: string, fixedPairs: string[][]): Promise<ApiEventRecord> { return isOfflineMode() ? Promise.resolve(updateOfflineFixedPairs(eventId, fixedPairs)) : request({ path: `/events/${eventId}/fixed-pairs`, method: 'PUT', body: { fixedPairs } }); }

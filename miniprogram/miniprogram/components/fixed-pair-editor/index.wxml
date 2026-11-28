@@ -1,0 +1,8 @@
+<view class="pair-editor">
+  <view class="tip">两人一起上场、一起休息；混双固定搭子不限性别。</view>
+  <view class="tip">优先保持固定关系；受人数和场地限制时，可能出现连续上场或重复对手。</view>
+  <view wx:if="{{!pairViews.length}}" class="empty">未设置 · 保持自由搭档</view>
+  <view wx:for="{{pairViews}}" wx:key="index" class="pair-row"><text class="pair-name">{{item.label}}</text><view wx:if="{{!disabled}}" class="remove" data-index="{{item.index}}" bindtap="removePair">解除</view></view>
+  <view wx:if="{{!disabled}}" class="add" bindtap="addPair">＋ 添加固定搭子</view>
+  <view wx:if="{{chooserVisible}}" class="mask" catchtap="close"><view class="panel" catchtap="noop"><view class="title">{{firstNumber ? '选择另一位搭子' : '选择第一位选手'}}</view><view class="hint">点选两人组成一组，每人只能属于一组</view><view class="choices"><view wx:for="{{choices}}" wx:key="participantNumber" class="choice {{firstNumber === item.participantNumber ? 'selected' : ''}}" data-number="{{item.participantNumber}}" bindtap="choose"><text>{{item.participantNumber}} · {{item.nickname}}</text><text>{{firstNumber === item.participantNumber ? '●' : '○'}}</text></view></view><view class="cancel" bindtap="close">取消</view></view></view>
+</view>

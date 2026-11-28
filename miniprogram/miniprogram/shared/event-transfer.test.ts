@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { formatEventTransfer, parseEventTransfer, suggestedImportTitle, isFinalTransferScore, type EventTransfer } from './event-transfer';
+import { formatEventTransfer, formatLegacyEventTransfer, parseEventTransfer, suggestedImportTitle, isFinalTransferScore, type EventTransfer } from './event-transfer';
 import { beginOfflineSession, importOfflineEvent, getOfflineEvent, listOfflineMatches, listOfflineRankings } from '../services/offline-session';
 import { completeEventShare, layoutPoster, matchPosterRows } from '../services/match-share';
 
@@ -42,14 +42,14 @@ describe('complete event transfer', () => {
   });
   it('rejects incomplete text, duplicate numbers, bad references, duplicate courts and invalid scores', () => {
     expect(() => parseEventTransfer(formatEventTransfer(fixture).split('\n').slice(0, -1).join('\n'))).toThrow();
-    const missingRow = formatEventTransfer(fixture).split('\n').filter((line) => !line.startsWith('1号场')).join('\n');
+    const missingRow = formatLegacyEventTransfer(fixture).split('\n').filter((line) => !line.startsWith('1号场')).join('\n');
     expect(() => parseEventTransfer(missingRow)).toThrow('不完整');
     for (const mutate of [
       (d: EventTransfer) => { d.participants[1]!.participantNumber = '1'; },
       (d: EventTransfer) => { d.matches[0]!.teamA = ['99', '2']; },
       (d: EventTransfer) => { d.matches[1]!.roundNumber = 1; },
       (d: EventTransfer) => { d.matches[0]!.teamAScore = 30; },
-      (d: EventTransfer) => { d.matches[0]!.teamA = ['1', '3']; },
+      (d: EventTransfer) => { d.matches[1]!.teamA = ['1', '3']; d.matches[1]!.teamB = ['2', '4']; },
     ]) {
       const data = JSON.parse(JSON.stringify(fixture)) as EventTransfer; mutate(data);
       expect(() => formatEventTransfer(data)).toThrow();

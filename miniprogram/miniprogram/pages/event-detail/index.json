@@ -1,4 +1,7 @@
 {
-  "navigationBarTitleText": "球局详情"
+  "navigationBarTitleText": "球局详情",
+  "usingComponents": {
+    "fixed-pair-editor": "/components/fixed-pair-editor/index"
+  }
 }
 

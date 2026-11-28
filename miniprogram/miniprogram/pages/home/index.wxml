@@ -2,6 +2,7 @@
   <view class="hero"><view class="brand-mark">转</view><view class="hero-copy"><view class="title">转转接龙</view><view class="subtitle">报名、轮转、计分，一场球清清楚楚</view></view></view>
   <button class="primary-button create-button" bindtap="createEvent">发起球局</button>
   <button class="import-button" bindtap="importGame">导入球局</button>
+  <navigator class="import-button" url="/pages/team-relay/index">查看团体赛活动</navigator>
   <view wx:if="{{offlineMode}}" class="mode-banner offline-mode-banner">
     <view><view class="mode-title">当前为离线模式</view><view class="mode-description">球局与草稿变更仅保留在本次使用期间；微信自主报名不可用。</view></view>
     <button class="mode-button reconnect" bindtap="restartAndReconnect">退出离线并重新连接</button>
@@ -33,4 +34,27 @@
   </view>
   <view wx:if="{{!loading && events.length === 0 && drafts.length === 0}}" class="card empty-card"><view class="empty-title">还没有球局</view><view class="empty-description">创建一场单打、双打或混双自由转，邀请球友加入。</view></view>
   <view class="server-status {{serverStatus}}">服务状态：{{offlineMode ? '离线使用中（临时数据）' : serverStatus === 'online' ? '已连接' : serverStatus === 'checking' ? '检查中' : '未连接，请启动本地后台和数据库'}}</view>
+  <view wx:if="{{offlineExit !== 'closed'}}" class="offline-exit-mask">
+    <view class="offline-exit-card">
+      <block wx:if="{{offlineExit === 'confirm'}}">
+        <view class="offline-exit-title">退出离线并重新连接？</view>
+        <view class="offline-exit-copy">退出会清除本次离线球局、团体活动和草稿变更。原有持久草稿会保留。</view>
+        <button class="primary-button" bindtap="showOfflineExports">先导出</button>
+        <button class="secondary-button offline-exit-remove" bindtap="confirmOfflineExit">退出并清除</button>
+        <button class="secondary-button" bindtap="closeOfflineExit">继续离线</button>
+      </block>
+      <block wx:else>
+        <view class="offline-exit-title">导出离线活动</view>
+        <view class="offline-exit-copy">选择一项复制可重新导入的完整数据。草稿请在退出前先发布为球局。</view>
+        <picker wx:if="{{exportItems.length}}" range="{{exportItems}}" range-key="label" value="{{exportIndex}}" bindchange="chooseOfflineExport" disabled="{{offlineExportBusy}}">
+          <view class="offline-export-select">{{exportItems[exportIndex].label}} ›</view>
+        </picker>
+        <view wx:elif="{{!offlineExportBusy && !exportMessage}}" class="offline-exit-copy">当前没有可导出的离线球局或团体活动。</view>
+        <view wx:if="{{exportMessage}}" class="offline-export-message">{{exportMessage}}</view>
+        <button wx:if="{{exportItems.length}}" class="primary-button" loading="{{offlineExportBusy}}" disabled="{{offlineExportBusy}}" bindtap="copyOfflineExport">复制所选数据</button>
+        <button class="secondary-button" disabled="{{offlineExportBusy}}" bindtap="returnToOfflineExit">返回退出确认</button>
+        <button class="secondary-button" disabled="{{offlineExportBusy}}" bindtap="closeOfflineExit">继续离线</button>
+      </block>
+    </view>
+  </view>
 </view>

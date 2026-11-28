@@ -1,0 +1,127 @@
+<view class="page relay">
+  <view wx:if="{{!entry}}" class="card">
+    <view class="row"><view class="title">百分大战</view><navigator wx:if="{{fromCreate && creating}}" open-type="navigateBack" class="chip">切换为个人赛 ›</navigator></view>
+    <view wx:if="{{creating}}">
+      <input class="input" maxlength="40" data-field="name" value="{{name}}" bindinput="text" placeholder="团体活动名称"/>
+      <view class="row option"><text>禁止相邻两段重复上场</text><switch checked="{{strict}}" color="#087557" bindchange="toggleStrict"/></view>
+      <view class="row"><button class="secondary-button" bindtap="back">取消</button><button class="primary-button" loading="{{busy}}" bindtap="create">创建并录入队伍</button></view>
+    </view>
+    <view wx:else>
+      <view class="muted">逐段先到 20 分换人 · 全场先到 100 分获胜</view>
+      <view class="row tools"><button class="primary-button" bindtap="newRelay">新建活动</button><button class="secondary-button" bindtap="importText">从剪贴板导入</button></view>
+      <view wx:for="{{entries}}" wx:key="id" class="entry row" data-id="{{item.id}}" bindtap="open"><text>{{item.name}}</text><text>›</text></view>
+    </view>
+  </view>
+  <block wx:else>
+    <view class="hero card">
+      <view class="row"><text class="eyebrow" bindtap="back">‹ 全部活动</text><text class="eyebrow" bindtap="refresh">刷新</text></view>
+      <view class="title">{{relay.name}}</view>
+      <view class="meta">{{relay.teams.length}} 队 · {{relay.fixtures.length}} 场 · 每场预排 9 段</view>
+    </view>
+    <view class="tabs">
+      <view class="{{tab === 'teams' ? 'active' : ''}}" data-tab="teams" bindtap="setTab">队伍</view>
+      <view class="{{tab === 'fixtures' ? 'active' : ''}}" data-tab="fixtures" bindtap="setTab">对阵</view>
+      <view class="{{tab === 'rankings' ? 'active' : ''}}" data-tab="rankings" bindtap="setTab">积分榜</view>
+    </view>
+    <view wx:if="{{tab === 'teams'}}" class="card">
+      <view class="entry row"><input class="input" maxlength="24" placeholder="输入队名" data-field="teamName" value="{{teamName}}" bindinput="text"/><button size="mini" disabled="{{busy}}" bindtap="addTeam">添加队伍</button></view>
+      <block wx:if="{{teamNames.length}}">
+        <picker range="{{teamNames}}" value="{{teamIndex}}" data-field="teamIndex" bindchange="pick"><view class="pick">{{teamNames[teamIndex]}} · 选择录入队伍 ›</view></picker>
+        <view class="entry row"><input class="input" maxlength="20" placeholder="队员姓名或昵称" data-field="playerName" value="{{playerName}}" bindinput="text"/>
+          <picker range="{{['男','女']}}" value="{{genderIndex}}" data-field="genderIndex" bindchange="pick"><view class="pick">{{genderIndex === 0 ? '男' : '女'}} ›</view></picker>
+          <button size="mini" disabled="{{busy}}" bindtap="addPlayer">录入</button>
+        </view>
+      </block>
+      <view wx:for="{{relay.teams}}" wx:key="name" wx:for-index="teamIndexInList" class="roster">
+        <view class="heading">{{item.name}} <text class="muted">{{item.players.length}} 人</text></view>
+        <view class="chips"><button size="mini" wx:for="{{item.players}}" wx:key="name" wx:for-item="person" wx:for-index="playerIndex" class="chip" style="margin:0" disabled="{{busy}}" data-team="{{teamIndexInList}}" data-player="{{playerIndex}}" bindtap="openPlayer">{{person.name}} · {{person.gender === 'M' ? '男' : '女'}} ›</button></view>
+      </view>
+    </view>
+    <block wx:elif="{{tab === 'fixtures'}}">
+      <view wx:if="{{fixtureIndex < 0}}" class="card">
+        <view class="heading">添加一场对抗</view>
+        <view wx:if="{{teamNames.length < 2}}" class="muted">请先录入至少两支队伍及队员</view>
+        <block wx:else>
+          <view class="side-grid">
+            <picker range="{{teamNames}}" value="{{a}}" data-field="a" bindchange="pick"><view class="pick">{{teamNames[a]}} ›</view></picker>
+            <picker range="{{teamNames}}" value="{{b}}" data-field="b" bindchange="pick"><view class="pick">{{teamNames[b]}} ›</view></picker>
+          </view>
+          <button class="primary-button" disabled="{{busy}}" bindtap="drawPlan">随机生成 9 段阵容</button>
+        </block>
+      </view>
+      <block wx:if="{{fixtureIndex < 0}}">
+        <view wx:for="{{cards}}" wx:key="index" class="card fixture" data-index="{{item.index}}" bindtap="openFixture"><view class="row"><text class="muted">第 {{item.index + 1}} 场</text><text class="chip">{{item.status}}</text></view><view class="heading">{{item.title}}</view><text class="score">{{item.total}}</text></view>
+      </block>
+      <block wx:elif="{{card}}">
+        <view class="card fixture">
+          <view class="row"><text class="link" bindtap="backToFixtures">‹ 全部对抗</text><text class="chip">{{card.status}}</text></view>
+          <view class="heading">{{card.title}}</view>
+          <view class="row"><text class="muted">全场累计</text><text class="score">{{card.total}}</text></view>
+          <button wx:if="{{!offline && !card.terminal}}" size="mini" disabled="{{busy}}" bindtap="claim">接管计分</button>
+          <button wx:if="{{!card.started}}" class="primary-button" disabled="{{busy}}" bindtap="start">确认阵容并开赛</button>
+          <button wx:if="{{!card.started}}" size="mini" disabled="{{busy}}" bindtap="redraw">重排未锁定段</button>
+          <block wx:elif="{{!card.terminal}}">
+            <view class="row"><text>第 {{card.play.current + 1}} 段比分</text><text class="score">{{card.play.local[0]}}:{{card.play.local[1]}}</text></view>
+            <view wx:if="{{card.play.phase === 'change'}}" class="option">请双方换上第 {{card.play.current + 2}} 段阵容</view>
+            <view wx:if="{{card.play.phase === 'change' && !card.play.paused}}"><button class="primary-button" data-command="c" disabled="{{busy}}" bindtap="command">确认换人</button></view>
+            <view wx:elif="{{!card.play.paused}}" class="side-grid score-actions"><button class="a" disabled="{{busy}}" data-side="0" bindtap="point">A 队 +1</button><button class="b" disabled="{{busy}}" data-side="1" bindtap="point">B 队 +1</button></view>
+            <view class="tools">
+              <button size="mini" data-command="h" disabled="{{busy}}" bindtap="command">{{card.play.paused ? '恢复' : '暂停'}}</button>
+              <button size="mini" disabled="{{busy}}" data-segment="{{card.play.current}}" bindtap="editScore">修改本段比分</button>
+              <button wx:if="{{card.play.phase === 'playing' && card.play.paused}}" size="mini" data-mode="sub" bindtap="edit">同队替补</button>
+              <button size="mini" data-command="end" disabled="{{busy}}" bindtap="command">弃权／取消</button>
+            </view>
+          </block>
+          <button wx:if="{{card.undo}}" size="mini" class="undo" data-command="u" disabled="{{busy}}" bindtap="command">撤销最近一次计分</button>
+          <button wx:if="{{card.play.current > 0 && card.play.phase !== 'forfeit' && card.play.phase !== 'cancelled'}}" size="mini" class="undo" data-command="r" disabled="{{busy}}" bindtap="command">回退到上段</button>
+        </view>
+        <view wx:if="{{!card.started}}" class="card"><view class="heading">预计出场</view><view wx:for="{{card.counts}}" wx:key="*this" class="muted">{{item}}</view><view wx:if="{{card.warning}}" class="warning">当前名单和连续上场约束下，阵容仍有出场次数差异或不同双打类型对抗，可逐段调整。</view></view>
+        <view wx:for="{{card.segments}}" wx:key="j" class="card segment {{item.status === '当前段' ? 'current' : ''}} {{item.status === '未启用' ? 'unused' : ''}}">
+          <view class="row"><text class="heading">第 {{item.j + 1}} 段</text><text class="chip">{{item.status}}</text></view>
+          <view class="side-grid"><view class="side a"><text>{{item.types[0]}}</text><view>{{item.sides[0]}}</view></view><view class="side b"><text>{{item.types[1]}}</text><view>{{item.sides[1]}}</view></view></view>
+          <view wx:if="{{item.cumulative}}" class="muted">本段 {{item.points}} · 累计 {{item.cumulative}}</view>
+          <view wx:for="{{item.replacements}}" wx:for-item="replacement" wx:key="*this" class="muted">{{replacement}}</view>
+          <button wx:if="{{item.editable}}" size="mini" data-segment="{{item.j}}" disabled="{{busy}}" bindtap="edit">调整阵容</button>
+          <button wx:if="{{item.scoreEditable && item.status !== '当前段'}}" size="mini" data-segment="{{item.j}}" disabled="{{busy}}" bindtap="editScore">修改本段比分</button>
+          <button wx:if="{{!card.started}}" size="mini" data-segment="{{item.j}}" disabled="{{busy}}" bindtap="toggleLock">{{locked[item.j] ? '解除锁定' : '锁定阵容'}}</button>
+        </view>
+      </block>
+    </block>
+    <view wx:else class="card">
+      <view class="tabs ranking"><view class="{{rankMode === 'teams' ? 'active' : ''}}" data-mode="teams" bindtap="rankMode">团队榜</view><view class="{{rankMode === 'people' ? 'active' : ''}}" data-mode="people" bindtap="rankMode">个人榜</view></view>
+      <block wx:if="{{rankMode === 'teams'}}">
+        <view wx:for="{{rankings.teams}}" wx:key="index" class="entry row"><view><view class="heading">{{index + 1}} · {{item.name}}</view><view class="muted">{{item.played}} 场 · {{item.wins}} 胜 {{item.losses}} 负 · 得失 {{item.scored}}/{{item.conceded}} · 净 {{item.difference}}</view></view><text class="chip">{{item.points}} 分</text></view>
+      </block>
+      <block wx:else>
+        <picker range="{{filterNames}}" value="{{filterTeam}}" data-field="filterTeam" bindchange="pick"><view class="pick">{{filterNames[filterTeam]}} ›</view></picker>
+        <view wx:for="{{rankings.people}}" wx:key="name" class="entry row"><view><view class="heading">{{item.played ? index + 1 : '—'}} · {{item.name}}</view><view class="muted">{{item.team}} · {{item.played}} 段 · 段均 {{item.average}}</view></view><text class="chip">净 {{item.difference}}</text></view>
+      </block>
+    </view>
+    <view class="card tools"><button class="secondary-button" size="mini" disabled="{{busy}}" bindtap="exportText">复制完整数据</button><button class="secondary-button" size="mini" disabled="{{busy}}" bindtap="shareImage">{{tab === 'rankings' && rankMode === 'people' ? '分享个人积分长图' : '分享完整对阵长图'}}</button></view>
+  </block>
+  <view wx:if="{{editSegment >= 0}}" class="mask"><view class="editor card">
+    <view class="heading">{{editMode === 'sub' ? '同队替补' : '调整阵容'}} · 第 {{editSegment + 1}} 段</view>
+    <view wx:for="{{lineupNames}}" wx:key="index" wx:for-index="side" wx:for-item="names" class="side-grid">
+      <picker wx:for="{{lineup[side]}}" wx:key="index" wx:for-index="slot" wx:for-item="player" range="{{names}}" value="{{player}}" data-side="{{side}}" data-slot="{{slot}}" bindchange="editPlayer"><view class="pick">{{side === 0 ? 'A 队' : 'B 队'}} · {{names[player]}} ›</view></picker>
+    </view>
+    <view class="row"><button class="secondary-button" bindtap="closeEdit">取消</button><button class="primary-button" disabled="{{busy}}" bindtap="saveEdit">保存阵容</button></view>
+  </view></view>
+  <view wx:if="{{editingPlayer}}" class="mask"><view class="editor card">
+    <view class="heading">编辑队员</view>
+    <view class="muted">{{relay.teams[editingPlayer.team].name}}</view>
+    <view class="entry row"><input class="input" maxlength="20" placeholder="队员姓名或昵称" value="{{editingPlayer.name}}" bindinput="playerEditName"/>
+      <picker range="{{['男','女']}}" value="{{editingPlayer.genderIndex}}" bindchange="playerEditGender"><view class="pick">{{editingPlayer.genderIndex === 0 ? '男' : '女'}} ›</view></picker>
+    </view>
+    <view class="row"><button class="secondary-button" disabled="{{busy}}" bindtap="closePlayer">取消</button><button class="primary-button" loading="{{busy}}" disabled="{{busy}}" bindtap="savePlayer">保存队员</button></view>
+  </view></view>
+  <view wx:if="{{scoreSegment >= 0}}" class="mask"><view class="editor card">
+    <view class="heading">修改第 {{scoreSegment + 1}} 段比分</view>
+    <view class="muted">{{card.title}} · 输入本段比分（0–20）</view>
+    <view class="side-grid">
+      <view class="side a"><text>A 队本段</text><input class="input" type="number" maxlength="2" value="{{scoreA}}" data-side="a" bindinput="scoreInput"/></view>
+      <view class="side b"><text>B 队本段</text><input class="input" type="number" maxlength="2" value="{{scoreB}}" data-side="b" bindinput="scoreInput"/></view>
+    </view>
+    <view class="row"><button class="secondary-button" disabled="{{busy}}" bindtap="closeScore">取消</button><button class="primary-button" loading="{{busy}}" disabled="{{busy}}" bindtap="saveScore">保存比分</button></view>
+  </view></view>
+  <canvas canvas-id="relayPoster" class="poster" style="width:{{canvasWidth}}px;height:{{canvasHeight}}px"/>
+</view>

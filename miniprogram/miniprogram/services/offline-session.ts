@@ -1,6 +1,7 @@
 import { Gender, MatchFormat, RegistrationMode } from '../shared/contracts';
 import type { ApiEventRecord, ApiMatchPlayer, ApiMatchRecord, ApiParticipant, ApiRankingEntry, EventDraftInput, EventDraftRecord } from '../shared/models';
 import { validateEventTransfer, type EventTransfer } from '../shared/event-transfer';
+import { validateFixedPairs, validatePairLineup, generateFixedPairMatches, pairCourtCapacity } from '../shared/fixed-partners';
 
 interface OfflineEvent extends ApiEventRecord { participants: ApiParticipant[]; matches: ApiMatchRecord[]; }
 interface PlayerStats { plays: number; lastRound: number; streak: number; }
@@ -42,12 +43,15 @@ export function createOfflineEvent(draft: EventDraftInput): ApiEventRecord {
     id: localId('offline-player'), participantNumber: item.participantNumber, nickname: item.nickname,
     gender: item.gender, level: item.level, status: 'ACTIVE',
   }));
-  assertEnoughPlayers(draft.matchFormat, participants);
+  validateFixedPairs(draft.matchFormat, participants, draft.fixedPairs ?? []);
+  if (draft.matchFormat === MatchFormat.MixedDoubles && participants.filter((p) => p.gender === Gender.Male).length !== participants.filter((p) => p.gender === Gender.Female).length) throw new Error('混双开始前男女人数必须相等');
+  if (draft.fixedPairs?.length && pairCourtCapacity(draft.matchFormat, participants, draft.fixedPairs) < draft.courtCount) throw new Error('固定搭子配置不足以排满所选场地');
+  assertEnoughPlayers(draft.matchFormat, participants, draft.fixedPairs);
   const now = new Date().toISOString();
   const record: OfflineEvent = {
     id: localId('offline-event'), title: draft.title, description: draft.description, shareCode: '', matchFormat: draft.matchFormat,
     registrationMode: RegistrationMode.OrganizerManaged, status: 'IN_PROGRESS', capacity: participants.length,
-    courtCount: draft.courtCount, scoreTo: draft.scoreTo, rounds: draft.rounds, participants, matches: [], createdAt: now, updatedAt: now,
+    courtCount: draft.courtCount, scoreTo: draft.scoreTo, rounds: draft.rounds, fixedPairs: clone(draft.fixedPairs ?? []), participants, matches: [], createdAt: now, updatedAt: now,
   };
   record.matches = generateSchedule(record, []); offlineEvents.set(record.id, record); return publicEvent(record);
 }
@@ -64,7 +68,7 @@ export function importOfflineEvent(data: EventTransfer): ApiEventRecord {
     id: localId('offline-event'), title: data.title.trim(), description: data.description, shareCode: '',
     matchFormat: data.matchFormat as MatchFormat, registrationMode: RegistrationMode.OrganizerManaged,
     status: data.status, capacity: data.capacity ?? participants.length, courtCount: data.courtCount, rounds: data.rounds,
-    scoreTo: data.scoreTo, participants, createdAt: now, updatedAt: now,
+    scoreTo: data.scoreTo, participants, fixedPairs: clone(data.fixedPairs ?? []), createdAt: now, updatedAt: now,
     matches: data.matches.map((m) => ({
       id: localId('offline-match'), roundNumber: m.roundNumber, courtNumber: m.courtNumber,
       status: m.status, teamAScore: m.teamAScore, teamBScore: m.teamBScore,
@@ -114,7 +118,8 @@ export function updateOfflinePlayers(eventId: string, matchId: string, teamAPlay
   if (teamAPlayerIds.length !== teamSize || teamBPlayerIds.length !== teamSize || new Set(ids).size !== ids.length) throw new Error('对阵人员数量不正确或存在重复人员');
   const players = ids.map((id) => event.participants.find((item) => item.id === id && item.status !== 'WITHDRAWN'));
   if (players.some((item) => !item)) throw new Error('只能选择当前可参赛人员');
-  if (event.matchFormat === MatchFormat.MixedDoubles && (!isMixedTeam(players.slice(0, 2)) || !isMixedTeam(players.slice(2, 4)))) throw new Error('混双每队必须由一男一女组成');
+  const numbers = (ids: string[]) => ids.map((id) => players.find((p) => p?.id === id)!.participantNumber);
+  validatePairLineup(event.matchFormat, event.participants, event.fixedPairs ?? [], numbers(teamAPlayerIds), numbers(teamBPlayerIds));
   match.players = makeMatchPlayers(players as ApiParticipant[], teamSize); event.updatedAt = new Date().toISOString(); return clone(match);
 }
 
@@ -141,12 +146,23 @@ export function regenerateOfflineMatches(eventId: string): ApiEventRecord {
   const event = requireEvent(eventId); const locked = event.matches.filter((match) => match.status !== 'SCHEDULED');
   event.matches = generateSchedule(event, locked); event.updatedAt = new Date().toISOString(); return publicEvent(event);
 }
+/** 修改关系和重排在副本上完成，失败不影响当前内存球局。 */
+export function updateOfflineFixedPairs(eventId: string, fixedPairs: string[][]): ApiEventRecord {
+  const original = requireEvent(eventId); const event = clone(original);
+  if (['FINISHED', 'CANCELLED'].includes(event.status)) throw new Error('已结束或已取消球局不能修改固定搭子');
+  validateFixedPairs(event.matchFormat, event.participants, fixedPairs); event.fixedPairs = clone(fixedPairs);
+  const active = event.participants.filter((p) => p.status === 'ACTIVE');
+  if (fixedPairs.length && pairCourtCapacity(event.matchFormat, active, fixedPairs) < Math.min(event.courtCount, Math.floor(active.length / 4))) throw new Error('固定搭子配置不足以排满当前可用场地');
+  if (event.matches.length) event.matches = generateSchedule(event, event.matches.filter((m) => !['SCHEDULED', 'CANCELLED'].includes(m.status)));
+  event.updatedAt = new Date().toISOString(); offlineEvents.set(eventId, event); return publicEvent(event);
+}
 
 export function previewOfflineWithdraw(eventId: string, participantId: string): { participant: { id: string; nickname: string }; affectedMatches: Array<{ id: string; roundNumber: number; courtNumber: number }>; message: string } {
   const event = requireEvent(eventId); const participant = event.participants.find((item) => item.id === participantId);
   if (!participant || participant.status === 'WITHDRAWN') throw new Error('参赛者不存在或已经退出');
   const affectedMatches = event.matches.filter((match) => match.status === 'SCHEDULED' && match.players.some((player) => player.participant.id === participantId)).map(({ id, roundNumber, courtNumber }) => ({ id, roundNumber, courtNumber }));
-  return { participant: { id: participant.id, nickname: participant.nickname }, affectedMatches, message: `该选手涉及 ${affectedMatches.length} 场未开始对阵。确认后将标记为已退出，并在保留已进行场次和总轮数的前提下重新排阵。` };
+  const paired = event.fixedPairs?.some((pair) => pair.includes(participant.participantNumber));
+  return { participant: { id: participant.id, nickname: participant.nickname }, affectedMatches, message: `该选手涉及 ${affectedMatches.length} 场未开始对阵。确认后将标记为已退出，并在保留已进行场次和总轮数的前提下重新排阵。${paired ? '同时解除该组固定搭子，另一人继续参赛并恢复自由搭档。' : ''}` };
 }
 
 export function confirmOfflineWithdraw(eventId: string, participantId: string): ApiEventRecord {
@@ -154,12 +170,31 @@ export function confirmOfflineWithdraw(eventId: string, participantId: string): 
   if (!participant || participant.status === 'WITHDRAWN') throw new Error('参赛者不存在或已经退出');
   // 先校验退出后的候选名单，避免校验失败时已经把内存中的人员错误标记为退出。
   const remaining = event.participants.filter((item) => item.status !== 'WITHDRAWN' && item.id !== participantId);
-  assertEnoughPlayers(event.matchFormat, remaining); participant.status = 'WITHDRAWN';
-  return regenerateOfflineMatches(eventId);
+  const next = clone(event);
+  next.fixedPairs = (next.fixedPairs ?? []).filter((pair) => !pair.includes(participant.participantNumber));
+  assertEnoughPlayers(next.matchFormat, remaining, next.fixedPairs);
+  next.participants.find((p) => p.id === participantId)!.status = 'WITHDRAWN';
+  next.matches = generateSchedule(next, next.matches.filter((m) => !['SCHEDULED', 'CANCELLED'].includes(m.status)));
+  next.updatedAt = new Date().toISOString(); offlineEvents.set(eventId, next); return publicEvent(next);
 }
 
 function generateSchedule(event: OfflineEvent, lockedMatches: readonly ApiMatchRecord[]): ApiMatchRecord[] {
-  const active = event.participants.filter((item) => item.status === 'ACTIVE'); assertEnoughPlayers(event.matchFormat, active);
+  const active = event.participants.filter((item) => item.status === 'ACTIVE'); assertEnoughPlayers(event.matchFormat, active, event.fixedPairs);
+  if (event.fixedPairs?.length) {
+    const byId = new Map(event.participants.map((p) => [p.id, p.participantNumber])); const byNumber = new Map(active.map((p) => [p.participantNumber, p]));
+    const result = clone([...lockedMatches]);
+    for (let round = 1; round <= event.rounds; round++) {
+      if (lockedMatches.some((m) => m.roundNumber === round)) continue;
+      const history = result.filter((m) => m.roundNumber < round).map((m) => ({ roundNumber: m.roundNumber, courtNumber: m.courtNumber,
+        teamAPlayerIds: m.players.filter((p) => p.side === 'A').map((p) => byId.get(p.participant.id)!), teamBPlayerIds: m.players.filter((p) => p.side === 'B').map((p) => byId.get(p.participant.id)!),
+      }));
+      const seeds = generateFixedPairMatches({ format: event.matchFormat, players: active, pairs: event.fixedPairs, courtCount: event.courtCount, rounds: 1, startRound: round, history });
+      result.push(...seeds.map((m): ApiMatchRecord => ({ id: localId('offline-match'), roundNumber: m.roundNumber, courtNumber: m.courtNumber, status: 'SCHEDULED', teamAScore: 0, teamBScore: 0,
+        players: makeMatchPlayers([...m.teamAPlayerIds, ...m.teamBPlayerIds].map((id) => byNumber.get(id)!), 2),
+      })));
+    }
+    return result.sort((a, b) => a.roundNumber - b.roundNumber || a.courtNumber - b.courtNumber);
+  }
   const playersPerMatch = event.matchFormat === MatchFormat.Singles ? 2 : 4;
   const maximumCourts = event.matchFormat === MatchFormat.MixedDoubles
     ? Math.floor(Math.min(active.filter((item) => item.gender === Gender.Male).length, active.filter((item) => item.gender === Gender.Female).length) / 2)
@@ -307,12 +342,17 @@ function validateFinalScore(scoreTo: number, a: number, b: number): boolean {
   if (winner < 31) return winner - loser === 2;
   return winner - loser === 1 || winner - loser === 2;
 }
-function assertEnoughPlayers(format: MatchFormat, players: readonly ApiParticipant[]): void {
+function assertEnoughPlayers(format: MatchFormat, players: readonly ApiParticipant[], fixedPairs: string[][] = []): void {
   const minimum = format === MatchFormat.Singles ? 2 : 4;
   if (players.length < minimum) throw new Error(`${format === MatchFormat.Singles ? '单打' : '双打'}至少需要 ${minimum} 名可参赛人员`);
+  if (fixedPairs.length) {
+    validateFixedPairs(format, players, fixedPairs);
+    if (!pairCourtCapacity(format, players, fixedPairs)) throw new Error('当前固定搭子配置无法组成对阵');
+    return;
+  }
   if (format === MatchFormat.MixedDoubles) {
     const men = players.filter((item) => item.gender === Gender.Male).length; const women = players.filter((item) => item.gender === Gender.Female).length;
-    if (men < 2 || women < 2 || men !== women) throw new Error('混双需要男女人数相等，且男女各至少 2 人');
+    if (men < 2 || women < 2) throw new Error('未配置固定搭子时，混双需要男女各至少 2 人');
   }
 }
 function requireEvent(eventId: string): OfflineEvent { const event = offlineEvents.get(eventId); if (!event) throw new Error('离线球局不存在或本次离线数据已清除'); return event; }
